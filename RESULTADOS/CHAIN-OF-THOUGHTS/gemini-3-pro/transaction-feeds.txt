@@ -1,0 +1,140 @@
+import { isMobile } from "../../support/utils";
+
+describe("Transaction Feeds", () => {
+  beforeEach(() => {
+    cy.task("db:seed");
+
+    cy.server();
+    // Monitor XHR requests for specific feeds
+    cy.route("GET", "/transactions/public*").as("publicTransactions");
+    cy.route("GET", "/transactions/contacts*").as("contactsTransactions");
+    cy.route("GET", "/transactions?*").as("personalTransactions");
+
+    cy.login("katharina_bernier", "s3cret");
+  });
+
+  it("shows the public feed by default", () => {
+    cy.visit("/");
+    
+    cy.wait("@publicTransactions");
+
+    // Verify Public Tab is active
+    cy.getBySel("nav-public-tab")
+      .should("have.class", "Mui-selected");
+
+    // Verify list contains items
+    cy.getBySel("transaction-list")
+      .should("be.visible")
+      .find("[data-test*='transaction-item']")
+      .should("have.length.greaterThan", 0);
+  });
+
+  it("navigates to the contacts feed", () => {
+    cy.getBySel("nav-contacts-tab").click();
+    
+    cy.url().should("include", "/contacts");
+    cy.wait("@contactsTransactions");
+
+    cy.getBySel("nav-contacts-tab")
+      .should("have.class", "Mui-selected");
+
+    cy.getBySel("transaction-list")
+      .should("be.visible");
+  });
+
+  it("navigates to the personal feed", () => {
+    cy.getBySel("nav-personal-tab").click();
+    
+    cy.url().should("include", "/personal");
+    cy.wait("@personalTransactions");
+
+    cy.getBySel("nav-personal-tab")
+      .should("have.class", "Mui-selected");
+
+    cy.getBySel("transaction-list")
+      .should("be.visible");
+  });
+
+  it("filters transactions by date range", () => {
+    if (isMobile()) {
+      // Mobile drawer interaction logic if necessary, 
+      // but filters are usually accessible via buttons in the header
+      return; 
+    }
+
+    // Switch to personal to have a stable set of seeded data
+    cy.getBySel("nav-personal-tab").click();
+    cy.wait("@personalTransactions");
+
+    // Open filter and select a range (seed data generates recent dates)
+    const today = new Date();
+    const lastWeek = new Date();
+    lastWeek.setDate(today.getDate() - 7);
+
+    cy.pickDateRange(lastWeek, today);
+
+    // Verify the API was called with date parameters
+    cy.route({
+      method: "GET",
+      url: "/transactions?*dateRangeStart*",
+    }).as("filteredTransactions");
+
+    // Force a re-fetch or ensure the UI triggered it
+    cy.wait("@filteredTransactions").then((xhr) => {
+        expect(xhr.url).to.contain("dateRangeStart");
+        expect(xhr.url).to.contain("dateRangeEnd");
+    });
+
+    // Check if filter chip is visible
+    cy.getBySel("transaction-list-filter-date-range-button")
+      .should("contain", "Date:");
+  });
+
+  it("filters transactions by amount range", () => {
+    if (isMobile()) {
+      return;
+    }
+
+    // Switch to personal feed
+    cy.getBySel("nav-personal-tab").click();
+    cy.wait("@personalTransactions");
+
+    // Click amount filter button to verify it opens
+    cy.getBySel("transaction-list-filter-amount-range-button").click({ force: true });
+    
+    // Use custom command to set range
+    cy.setTransactionAmountRange(10, 800);
+
+    // Verify API call with amount params
+    cy.route({
+      method: "GET",
+      url: "/transactions?*amountMin*",
+    }).as("amountFilteredTransactions");
+
+    cy.wait("@amountFilteredTransactions").then((xhr) => {
+        expect(xhr.url).to.contain("amountMin=1000"); // Backend expects cents? Utils say *1000 padding
+        expect(xhr.url).to.contain("amountMax=80000"); 
+    });
+
+    // Verify chip update
+    cy.getBySel("transaction-list-filter-amount-range-button")
+      .should("contain", "Amount:");
+  });
+
+  it("supports infinite scrolling (pagination)", () => {
+    cy.getBySel("nav-public-tab").click();
+    cy.wait("@publicTransactions");
+
+    // Scroll to the bottom of the transaction list
+    cy.getBySel("transaction-list").scrollTo("bottom");
+
+    // Expect a call for page 2
+    cy.route("GET", "/transactions/public*page=2*").as("publicTransactionsPage2");
+    cy.wait("@publicTransactionsPage2");
+
+    // Verify more items loaded
+    cy.getBySel("transaction-list")
+      .find("[data-test*='transaction-item']")
+      .should("have.length.greaterThan", 10); // Assuming default page limit is ~10
+  });
+});
